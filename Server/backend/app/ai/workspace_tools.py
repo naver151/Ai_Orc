@@ -199,6 +199,7 @@ class WorkspaceTools:
         현재 프로젝트의 마일스톤과 태스크 현황을 텍스트로 반환한다.
         작업 시작 전 현황 파악에 사용.
         """
+        db = None
         try:
             from app.db import SessionLocal
             from app.models import Milestone, ProjectTask
@@ -222,10 +223,12 @@ class WorkspaceTools:
                 lines.append(f"[{ms.status.upper()}] 마일스톤 #{ms.id}: {ms.title}")
                 for t in tasks:
                     lines.append(f"  - [{t.status.upper():11s}] 태스크 #{t.id}: {t.title}")
-            db.close()
             return "\n".join(lines)
         except Exception as e:
             return f"[오류] 마일스톤 조회 실패: {e}"
+        finally:
+            if db:
+                db.close()
 
     async def update_task_status(self, task_id: int, status: str) -> str:
         """
@@ -236,6 +239,7 @@ class WorkspaceTools:
         allowed = {"todo", "in_progress", "done", "failed"}
         if status not in allowed:
             return f"[오류] 허용된 상태: {', '.join(sorted(allowed))}"
+        db = None
         try:
             from app.db import SessionLocal
             from app.models import ProjectTask
@@ -246,7 +250,6 @@ class WorkspaceTools:
                 ProjectTask.project_id == self.project_id,
             ).first()
             if not task:
-                db.close()
                 return f"[오류] 태스크 #{task_id} 없음 (이 프로젝트에 속하지 않음)"
             task.status = status
             task.assigned_agent = self.agent_name
@@ -255,7 +258,6 @@ class WorkspaceTools:
             elif status != "done":
                 task.completed_at = None
             db.commit()
-            db.close()
             await self._notify("task_status_updated", {
                 "task_id": task_id,
                 "status":  status,
@@ -264,6 +266,9 @@ class WorkspaceTools:
             return f"✅ 태스크 #{task_id} 상태를 '{status}'로 변경했습니다."
         except Exception as e:
             return f"[오류] 태스크 상태 업데이트 실패: {e}"
+        finally:
+            if db:
+                db.close()
 
     # ── DB 저장 ────────────────────────────────────────────────────────────
 

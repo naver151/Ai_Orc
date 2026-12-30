@@ -150,8 +150,28 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
   const [projectId, setProjectId]         = useState(null)   // 선택된 프로젝트 ID
   const [milestoneOpen, setMilestoneOpen] = useState(false)  // MilestoneBoard 패널
   const [sessionOpen,   setSessionOpen]   = useState(false)  // SessionPanel 패널
+  // 토스트 알림
+  const [toast, setToast] = useState(null)   // { msg, type: 'success'|'error'|'info' }
+  const toastTimerRef = useRef(null)
+  // 실시간 토큰 사용량
+  const [liveToken, setLiveToken] = useState(null)  // { total_tokens, cost_usd }
 
   const busy = false
+
+  // ── 토스트 헬퍼 ──────────────────────────────────────────
+  const showToast = (msg, type = 'info', duration = 3500) => {
+    clearTimeout(toastTimerRef.current)
+    setToast({ msg, type })
+    toastTimerRef.current = setTimeout(() => setToast(null), duration)
+  }
+
+  // ── 팀 구성 저장/복원 ─────────────────────────────────────
+  const saveLastTeam = (agents) => {
+    try { localStorage.setItem(`aiorc_last_team_${uid}`, JSON.stringify(agents)) } catch {}
+  }
+  const loadLastTeam = () => {
+    try { return JSON.parse(localStorage.getItem(`aiorc_last_team_${uid}`)) ?? null } catch { return null }
+  }
 
   // ── 스크롤 ───────────────────────────────────────────────
   useEffect(() => {
@@ -383,6 +403,7 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
 
   // ── 에이전트 구성 확인 후 워크스페이스 시작 ───────────────
   const _startWithAgents = (agents, request = '') => {
+    saveLastTeam(agents)   // 팀 구성 저장 (다음 세션 복원용)
     setWorkspace({ id: Date.now(), agents, request, instant: false })
     setChatModalOpen(true)
   }
@@ -402,9 +423,31 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
     setConfigOpen(true)
   }
 
-  // ── 채팅 없이 바로 워크스페이스 열기 (config panel 경유) ───
-  const handleOpenWorkspace = () => {
-    const defaultAgents = [
+  // ── 채팅 없이 바로 워크스페이스 열기 ────────────────────
+  const handleOpenWorkspace = (forceProjectId = null) => {
+    const pid = forceProjectId ?? projectId
+    if (pid) {
+      // 프로젝트가 선택된 경우 → 에이전트 설정 없이 파일 트리 뷰어 모드로 바로 진입
+      if (forceProjectId) setProjectId(forceProjectId)
+      setWorkspace({ id: Date.now(), agents: [], request: '', instant: true })
+      setChatModalOpen(false)
+      return
+    }
+    // 프로젝트 없는 경우 → AgentConfigPanel 경유 (기존 플로우)
+    const lastTeam = loadLastTeam()
+    const defaultAgents = lastTeam ?? [
+      { roleKey: 'analyst',  name: '관리자 AI',  aiType: 'github', provider: 'github', color: '#7c6dfa', isManager: true,  task: '', handoffMsg: null },
+      { roleKey: 'executor', name: '작업자 AI A', aiType: 'github', provider: 'github', color: '#4caf82', isManager: false, task: '', handoffMsg: null },
+      { roleKey: 'writer',   name: '작업자 AI B', aiType: 'github', provider: 'github', color: '#f5a623', isManager: false, task: '', handoffMsg: null },
+    ]
+    setConfigInitial(defaultAgents)
+    setConfigOpen(true)
+  }
+
+  // ── 워크스페이스 내에서 에이전트 작업 시작 (뷰어 모드 → 작업 모드) ──
+  const handleStartAgentsFromWorkspace = () => {
+    const lastTeam = loadLastTeam()
+    const defaultAgents = lastTeam ?? [
       { roleKey: 'analyst',  name: '관리자 AI',  aiType: 'github', provider: 'github', color: '#7c6dfa', isManager: true,  task: '', handoffMsg: null },
       { roleKey: 'executor', name: '작업자 AI A', aiType: 'github', provider: 'github', color: '#4caf82', isManager: false, task: '', handoffMsg: null },
       { roleKey: 'writer',   name: '작업자 AI B', aiType: 'github', provider: 'github', color: '#f5a623', isManager: false, task: '', handoffMsg: null },
@@ -420,6 +463,8 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
     setChatModalOpen(false)
     setMilestoneOpen(false)
     setSessionOpen(false)
+    setLiveToken(null)
+    setToast(null)
     addMsg({ role: 'ai', text: '작업이 완료되었습니다. 추가로 도움이 필요하시면 말씀해 주세요.' })
     setTimeout(() => {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -535,6 +580,14 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
   return (
     <div className={styles.chatpage}>
 
+      {/* ── 토스트 알림 (issue 6, 7) ── */}
+      {toast && (
+        <div className={`${styles.toast} ${styles[`toast_${toast.type}`]}`}>
+          {toast.msg}
+          <button className={styles.toastClose} onClick={() => setToast(null)}>×</button>
+        </div>
+      )}
+
       {/* ── 에이전트 구성 모달 ── */}
       <AgentConfigPanel
         open={configOpen}
@@ -594,33 +647,53 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
               <div className={styles.wsFullHeader}>
                 <div className={styles.wsFullHeaderLeft}>
                   <div className={styles.wsFullDot} />
-                  <span className={styles.wsFullTitle}>AI 에이전트 협업</span>
+                  <span className={styles.wsFullTitle}>
+                    {workspace?.agents?.length === 0 ? '📂 워크스페이스' : 'AI 에이전트 협업'}
+                  </span>
                 </div>
                 {/* 프로젝트 선택기 — 워크스페이스 헤더 중앙 */}
                 <ProjectSelector
                   projectId={projectId}
-                  onProjectChange={id => { setProjectId(id); setMilestoneOpen(false); setSessionOpen(false) }}
+                  onProjectChange={id => {
+                    setProjectId(id)
+                    setMilestoneOpen(false)
+                    setSessionOpen(false)
+                    if (id) showToast('프로젝트 연결됨. 에이전트 작업 결과가 워크스페이스에 저장됩니다.', 'info', 4000)
+                  }}
                 />
                 <div className={styles.wsFullHeaderRight}>
-                  {/* 마일스톤 보드 토글 */}
-                  {projectId && (
+                  {/* 에이전트 없는 뷰어 모드일 때 "새 작업 시작" 버튼 */}
+                  {workspace?.agents?.length === 0 && (
                     <button
-                      className={`${styles.panelToggleBtn} ${milestoneOpen ? styles.panelToggleBtnActive : ''}`}
-                      onClick={toggleMilestone}
-                      title="마일스톤 / 태스크"
+                      className={styles.startAgentBtn}
+                      onClick={handleStartAgentsFromWorkspace}
+                      title="에이전트를 구성해서 작업 시작"
                     >
-                      📋
+                      ▶ 새 작업 시작
                     </button>
                   )}
+                  {/* 마일스톤 보드 토글 */}
+                  <button
+                    className={`${styles.panelToggleBtn} ${milestoneOpen ? styles.panelToggleBtnActive : ''}`}
+                    onClick={toggleMilestone}
+                    title="마일스톤 / 태스크"
+                  >
+                    📋
+                  </button>
                   {/* 세션 이력 토글 */}
-                  {projectId && (
-                    <button
-                      className={`${styles.panelToggleBtn} ${sessionOpen ? styles.panelToggleBtnActive : ''}`}
-                      onClick={toggleSession}
-                      title="세션 이력"
-                    >
-                      📅
-                    </button>
+                  <button
+                    className={`${styles.panelToggleBtn} ${sessionOpen ? styles.panelToggleBtnActive : ''}`}
+                    onClick={toggleSession}
+                    title="세션 이력"
+                  >
+                    📅
+                  </button>
+                  {/* 실시간 토큰 비용 표시 (issue 8) */}
+                  {liveToken && liveToken.total_tokens > 0 && (
+                    <div className={styles.tokenBadge} title={`입력: ${liveToken.input_tokens?.toLocaleString() ?? 0} / 출력: ${liveToken.output_tokens?.toLocaleString() ?? 0}`}>
+                      💰 {liveToken.total_tokens?.toLocaleString()}tok
+                      {liveToken.cost_usd > 0 && ` · $${liveToken.cost_usd.toFixed(4)}`}
+                    </div>
                   )}
                   <button className={styles.fontSizeBtn} onClick={onFontSizeCycle} title="글씨 크기">
                     {fontLabel}
@@ -638,20 +711,34 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
                   request={workspace.request}
                   instant={workspace.instant ?? false}
                   projectId={projectId}
-                />
-                {/* 마일스톤 보드 패널 */}
-                <MilestoneBoard
-                  projectId={projectId}
-                  visible={milestoneOpen}
-                  onClose={() => setMilestoneOpen(false)}
-                />
-                {/* 세션 이력 패널 */}
-                <SessionPanel
-                  projectId={projectId}
-                  visible={sessionOpen}
-                  onClose={() => setSessionOpen(false)}
+                  onDone={({ tokenUsage }) => {
+                    if (tokenUsage?.total_tokens > 0) setLiveToken(tokenUsage)
+                    showToast('✅ 에이전트 작업이 완료되었습니다.', 'success')
+                  }}
+                  onError={(msg) => showToast(`❌ ${msg}`, 'error', 5000)}
+                  onTokenUpdate={(usage) => setLiveToken({ ...usage })}
                 />
               </div>
+
+              {/* 사이드 패널 오버레이 — workspaceFull 기준 absolute (wsFullBody flex 와 완전히 분리) */}
+              {milestoneOpen && (
+                <div className={styles.sidePanelOverlay}>
+                  <MilestoneBoard
+                    projectId={projectId}
+                    visible={milestoneOpen}
+                    onClose={() => setMilestoneOpen(false)}
+                  />
+                </div>
+              )}
+              {sessionOpen && (
+                <div className={styles.sidePanelOverlay}>
+                  <SessionPanel
+                    projectId={projectId}
+                    visible={sessionOpen}
+                    onClose={() => setSessionOpen(false)}
+                  />
+                </div>
+              )}
             </div>
 
             {/* 플로팅 챗 버튼 */}
@@ -737,12 +824,18 @@ export default function ChatPage({ user, onBack, theme = 'dark', onThemeToggle, 
               {/* 프로젝트 선택기 */}
               <ProjectSelector
                 projectId={projectId}
-                onProjectChange={id => { setProjectId(id); setMilestoneOpen(false); setSessionOpen(false) }}
+                onProjectChange={id => {
+                  setProjectId(id)
+                  setMilestoneOpen(false)
+                  setSessionOpen(false)
+                  if (id) showToast('프로젝트 연결됨. 워크스페이스를 열어 작업을 시작하세요.', 'info', 4000)
+                }}
+                onOpen={(id) => handleOpenWorkspace(id)}
               />
               {/* 워크스페이스 바로 열기 */}
               <button
                 className={styles.workspaceBtn}
-                onClick={handleOpenWorkspace}
+                onClick={() => handleOpenWorkspace()}
                 title="워크스페이스 열기"
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

@@ -96,6 +96,15 @@
   border-color: #ff6b6b44;
   color: #ff6b6b;
 }
+.actionBtnOpen {
+  font-size: 12px;
+  font-weight: 700;
+}
+.actionBtnOpen:hover {
+  background: #7c6dfa18;
+  border-color: #7c6dfa55;
+  color: #9d8fff;
+}
 
 /* 삭제 확인 영역 */
 .deleteConfirm {

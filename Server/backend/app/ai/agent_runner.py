@@ -117,21 +117,25 @@ class _Runner:
                               str(Path(__file__).resolve().parents[2] / "workspaces"))
                 )
 
-                db = SessionLocal()
-                project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
-                if project:
-                    if project.workspace_path:
-                        workspace_path = project.workspace_path
-                    else:
-                        # workspace_path 가 NULL인 경우 — 자동 복구
-                        fallback = _ws_root / str(project_id)
-                        fallback.mkdir(parents=True, exist_ok=True)
-                        for sub in ["src", "tests", "docs", ".aiorc"]:
-                            (fallback / sub).mkdir(exist_ok=True)
-                        workspace_path = str(fallback)
-                        project.workspace_path = workspace_path
-                        db.commit()
-                db.close()
+                db = None
+                try:
+                    db = SessionLocal()
+                    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+                    if project:
+                        if project.workspace_path:
+                            workspace_path = project.workspace_path
+                        else:
+                            # workspace_path 가 NULL인 경우 — 자동 복구
+                            fallback = _ws_root / str(project_id)
+                            fallback.mkdir(parents=True, exist_ok=True)
+                            for sub in ["src", "tests", "docs", ".aiorc"]:
+                                (fallback / sub).mkdir(exist_ok=True)
+                            workspace_path = str(fallback)
+                            project.workspace_path = workspace_path
+                            db.commit()
+                finally:
+                    if db:
+                        db.close()
             except Exception:
                 pass
 
@@ -140,10 +144,14 @@ class _Runner:
                 try:
                     from app.routes.workspace import get_project_context
                     from app.db import SessionLocal
-                    db = SessionLocal()
-                    ctx = get_project_context(project_id, db)
-                    project_context = ctx.get("context", "")
-                    db.close()
+                    _ctx_db = None
+                    try:
+                        _ctx_db = SessionLocal()
+                        ctx = get_project_context(project_id, _ctx_db)
+                        project_context = ctx.get("context", "")
+                    finally:
+                        if _ctx_db:
+                            _ctx_db.close()
                 except Exception:
                     pass
 
@@ -196,6 +204,15 @@ class _Runner:
             # WorkspaceFile 테이블에서 이 세션 이후 변경된 파일 목록을 조회
             await asyncio.to_thread(_end_session, project_id, session_id, summary)
 
+        # ── 마일스톤 자동 생성 (issue 10) ─────────────────
+        # subtasks 가 있고 project_id 가 있으면 마일스톤 + 태스크를 자동 생성
+        if project_id and not final.get("is_direct") and final.get("subtasks"):
+            plan_summary = final.get("plan_summary", "AI 팀 작업") or "AI 팀 작업"
+            subtasks     = final.get("subtasks", [])
+            await asyncio.to_thread(
+                _auto_create_milestone, project_id, plan_summary, subtasks, manager_name
+            )
+
         # 토큰 사용량 수집 (graph_runner 내부에서 이미 WS 전송 완료)
         token_usage = get_token_usage()
 
@@ -221,6 +238,7 @@ class _Runner:
 
 def _start_session(project_id: int) -> int | None:
     """동기 함수 — asyncio.to_thread로 호출. 세션 ID 반환."""
+    db = None
     try:
         db = SessionLocal()
         session = ProjectSession(project_id=project_id)
@@ -230,7 +248,8 @@ def _start_session(project_id: int) -> int | None:
     except Exception:
         return None
     finally:
-        db.close()
+        if db:
+            db.close()
 
 
 def _end_session(
@@ -289,6 +308,74 @@ def _end_session(
             pass
 
 
+# ── 마일스톤 자동 생성 (issue 10) ────────────────────────────────────────────
+
+def _auto_create_milestone(
+    project_id:   int,
+    plan_summary: str,
+    subtasks:     list,
+    manager_name: str,
+) -> None:
+    """
+    오케스트레이션 완료 후 마일스톤 + 태스크를 자동으로 DB에 생성.
+    - 마일스톤 = plan_summary (계획 한 줄)
+    - 태스크   = 각 worker_node subtask
+    """
+    try:
+        from app.db import SessionLocal
+        from app.models import Milestone, ProjectTask
+        from datetime import datetime, timezone
+
+        db = SessionLocal()
+
+        # 최근 마일스톤 수 (order 용)
+        ms_count = db.query(Milestone).filter(
+            Milestone.project_id == project_id
+        ).count()
+
+        # 중복 방지: 동일 plan_summary 제목이 이미 있으면 생성 건너뜀
+        title_candidate = plan_summary[:120]
+        existing = db.query(Milestone).filter(
+            Milestone.project_id == project_id,
+            Milestone.title      == title_candidate,
+        ).first()
+        if existing:
+            print(f"[auto-milestone] 중복 건너뜀 — 이미 존재: ms_id={existing.id}, title={title_candidate!r}")
+            return   # finally 블록에서 db.close() 처리
+
+        ms = Milestone(
+            project_id = project_id,
+            title      = plan_summary[:120],
+            status     = "in_progress",
+            order      = ms_count,
+        )
+        db.add(ms)
+        db.flush()   # ms.id 확보
+
+        for i, st in enumerate(subtasks):
+            task_title   = st.get("task", "") or ""
+            worker_name  = st.get("worker_name", manager_name)
+            db.add(ProjectTask(
+                project_id     = project_id,
+                milestone_id   = ms.id,
+                title          = task_title[:200] if task_title else f"작업 {i+1}",
+                status         = "done",    # 이미 완료된 작업
+                assigned_agent = worker_name,
+                order          = i,
+                completed_at   = datetime.now(timezone.utc),
+            ))
+
+        db.commit()
+        print(f"[auto-milestone] 생성 완료 — project={project_id}, ms_id={ms.id}, tasks={len(subtasks)}")
+    except Exception as e:
+        print(f"[auto-milestone] 생성 실패 — {type(e).__name__}: {e}")
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
 # ── 오케스트레이션 로그 저장 ─────────────────────────────────────────────────
 
 def _save_orch_log(
@@ -301,6 +388,7 @@ def _save_orch_log(
     synthesis:      str,
     token_usage:    dict | None = None,
 ) -> None:
+    db = None
     try:
         db = SessionLocal()
         log = OrchestrationLog(
@@ -322,7 +410,8 @@ def _save_orch_log(
     except Exception as e:
         print(f"[orch-log] 저장 실패 — {type(e).__name__}: {e}")
     finally:
-        db.close()
+        if db:
+            db.close()
 
 
 # ── 외부에 노출되는 싱글턴 ───────────────────────────────────────────────────

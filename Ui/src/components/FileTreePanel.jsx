@@ -77,7 +77,7 @@ function fmtSize(bytes) {
 }
 
 // ── 메인 컴포넌트 ────────────────────────────────────────────
-export default function FileTreePanel({ projectId, visible, onFileSelect, newFilePath }) {
+export default function FileTreePanel({ projectId, visible, onFileSelect, newFilePath, fullWidth = false }) {
   const [tree,         setTree]         = useState([])
   const [loading,      setLoading]      = useState(false)
   const [expandedDirs, setExpandedDirs] = useState(new Set())
@@ -91,9 +91,9 @@ export default function FileTreePanel({ projectId, visible, onFileSelect, newFil
       const data = await res.json()
       setTree(data.tree ?? [])
 
-      // 새 파일이 생기면 해당 디렉터리 자동 펼침
+      // 새 파일이 생기면 해당 디렉터리 자동 펼침 (윈도우 \ 경로도 처리)
       if (newFilePath) {
-        const parts = newFilePath.split('/')
+        const parts = newFilePath.split(/[/\\]/)
         if (parts.length > 1) {
           setExpandedDirs(prev => {
             const next = new Set(prev)
@@ -114,6 +114,13 @@ export default function FileTreePanel({ projectId, visible, onFileSelect, newFil
     if (visible && projectId) fetchTree()
   }, [visible, projectId, newFilePath, fetchTree])
 
+  // 자동 폴링: 30초마다 파일 트리 갱신 (에이전트가 파일 생성 후 이벤트 누락 대비)
+  useEffect(() => {
+    if (!visible || !projectId) return
+    const timer = setInterval(fetchTree, 30000)
+    return () => clearInterval(timer)
+  }, [visible, projectId, fetchTree])
+
   const toggleDir = (path) => {
     setExpandedDirs(prev => {
       const next = new Set(prev)
@@ -125,7 +132,7 @@ export default function FileTreePanel({ projectId, visible, onFileSelect, newFil
   if (!visible) return null
 
   return (
-    <div className={styles.panel}>
+    <div className={styles.panel} style={fullWidth ? { flex: 1, width: '100%', maxWidth: '100%' } : {}}>
       {/* 헤더 */}
       <div className={styles.header}>
         <span className={styles.headerIcon}>📂</span>

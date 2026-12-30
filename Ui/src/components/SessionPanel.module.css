@@ -4,6 +4,7 @@
   width: 280px;
   min-width: 240px;
   max-width: 320px;
+  height: 100%;
   background: #0e0e1a;
   border-left: 1px solid #1e1e30;
   display: flex;

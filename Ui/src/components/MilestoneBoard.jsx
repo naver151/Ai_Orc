@@ -95,13 +95,17 @@ function TaskRow({ task, projectId, onUpdated, onDeleted }) {
 }
 
 // ── 마일스톤 행 ───────────────────────────────────────────────────────────
-function MilestoneRow({ ms, projectId, onUpdated, onDeleted }) {
+function MilestoneRow({ ms, projectId, onUpdated, onDeleted, onTasksChanged }) {
   const [open,    setOpen]    = useState(true)
   const [adding,  setAdding]  = useState(false)
   const [newTask, setNewTask] = useState('')
   const [editing, setEditing] = useState(false)
   const [title,   setTitle]   = useState(ms.title)
   const [tasks,   setTasks]   = useState(ms.tasks ?? [])
+
+  // Bug fix: props 변화(부모 reload 등)에 맞춰 로컬 state 동기화
+  useEffect(() => { setTitle(ms.title) }, [ms.title])
+  useEffect(() => { setTasks(ms.tasks ?? []) }, [ms.id])  // ms.id가 바뀌면 tasks 초기화
 
   const doneCount = tasks.filter(t => t.status === 'done').length
 
@@ -140,27 +144,42 @@ function MilestoneRow({ ms, projectId, onUpdated, onDeleted }) {
     })
     if (res.ok) {
       const t = await res.json()
-      setTasks(prev => [...prev, t])
+      setTasks(prev => {
+        const next = [...prev, t]
+        onTasksChanged?.(ms.id, next)
+        return next
+      })
       setNewTask('')
       setAdding(false)
     }
   }
 
   const handleTaskUpdated = (updated) => {
-    setTasks(prev => prev.map(t => t.id === updated.id ? updated : t))
-    // 태스크가 모두 완료되면 마일스톤도 done으로 자동 전환 제안
-    const allDone = tasks.filter(t => t.id !== updated.id).concat(updated).every(t => t.status === 'done')
+    // Bug fix: stale closure 방지 — functional updater 안에서 allDone 계산
+    let allDone = false
+    setTasks(prev => {
+      const next = prev.map(t => t.id === updated.id ? updated : t)
+      allDone = next.length > 0 && next.every(t => t.status === 'done')
+      // 부모 진행률 카운터 동기화
+      onTasksChanged?.(ms.id, next)
+      return next
+    })
+    // 태스크가 모두 완료되면 마일스톤도 done으로 자동 전환
     if (allDone && ms.status !== 'done') {
       fetch(`${BACKEND}/projects/${projectId}/milestones/${ms.id}`, {
         method:  'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ status: 'done' }),
-      }).then(r => r.ok && r.json()).then(updated => updated && onUpdated(updated))
+      }).then(r => r.ok && r.json()).then(res => res && onUpdated(res))
     }
   }
 
   const handleTaskDeleted = (taskId) => {
-    setTasks(prev => prev.filter(t => t.id !== taskId))
+    setTasks(prev => {
+      const next = prev.filter(t => t.id !== taskId)
+      onTasksChanged?.(ms.id, next)
+      return next
+    })
   }
 
   return (
@@ -282,8 +301,29 @@ export default function MilestoneBoard({ projectId, visible, onClose }) {
   const handleMsDeleted = (id) => {
     setMilestones(prev => prev.filter(m => m.id !== id))
   }
+  // Bug fix: 태스크 변경 시 부모 milestones의 tasks도 동기화 → 헤더 진행률 카운터 정확도 유지
+  const handleTasksChanged = (msId, newTasks) => {
+    setMilestones(prev => prev.map(m => m.id === msId ? { ...m, tasks: newTasks } : m))
+  }
 
   if (!visible) return null
+
+  // projectId 없으면 안내 패널 표시
+  if (!projectId) {
+    return (
+      <div className={styles.panel}>
+        <div className={styles.header}>
+          <span className={styles.headerIcon}>📋</span>
+          <span className={styles.headerTitle}>마일스톤</span>
+          <button className={styles.closeBtn} onClick={onClose}>✕</button>
+        </div>
+        <div className={styles.empty} style={{ marginTop: 40 }}>
+          프로젝트를 먼저 선택해주세요<br />
+          <span className={styles.emptyHint}>헤더의 프로젝트 선택기에서<br />프로젝트를 연결하면 마일스톤을 관리할 수 있습니다</span>
+        </div>
+      </div>
+    )
+  }
 
   const totalTasks = milestones.reduce((s, m) => s + (m.tasks?.length ?? 0), 0)
   const doneTasks  = milestones.reduce((s, m) => s + (m.tasks?.filter(t => t.status === 'done').length ?? 0), 0)
@@ -333,6 +373,7 @@ export default function MilestoneBoard({ projectId, visible, onClose }) {
               projectId={projectId}
               onUpdated={handleMsUpdated}
               onDeleted={handleMsDeleted}
+              onTasksChanged={handleTasksChanged}
             />
           ))
         )}

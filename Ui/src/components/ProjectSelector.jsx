@@ -14,7 +14,7 @@ import styles from './ProjectSelector.module.css'
 
 const BACKEND = 'http://localhost:8000'
 
-export default function ProjectSelector({ projectId, onProjectChange }) {
+export default function ProjectSelector({ projectId, onProjectChange, onOpen }) {
   const [projects,   setProjects]   = useState([])
   const [open,       setOpen]       = useState(false)
   const [creating,   setCreating]   = useState(false)
@@ -242,8 +242,17 @@ export default function ProjectSelector({ projectId, onProjectChange }) {
                     </div>
                     {projectId === p.id && <span className={styles.check}>✓</span>}
                   </button>
-                  {/* 수정 / 삭제 아이콘 */}
+                  {/* 워크스페이스 바로 열기 / 수정 / 삭제 아이콘 */}
                   <div className={styles.itemActions}>
+                    {onOpen && (
+                      <button
+                        className={`${styles.actionBtn} ${styles.actionBtnOpen}`}
+                        onClick={(e) => { e.stopPropagation(); onOpen(p.id) }}
+                        title="워크스페이스 바로 열기"
+                      >
+                        ↗
+                      </button>
+                    )}
                     <button
                       className={styles.actionBtn}
                       onClick={(e) => startEdit(e, p)}

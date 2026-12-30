@@ -1226,6 +1226,7 @@
   /* no-op: workBody flex row가 FileTreePanel을 자동 수용 */
 }
 
+
 /* ── 파일 생성 로그 라인 ─────────────────────────── */
 .fileLog {
   display: flex;

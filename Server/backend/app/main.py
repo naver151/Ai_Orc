@@ -9,6 +9,7 @@ from app.routes.workspace import router as workspace_router   # project + 파일
 from app.routes.orch_logs import router as orch_logs_router
 from app.routes.chat import router as chat_router
 from app.routes.performance import router as performance_router
+from app.routes.execute import router as execute_router
 from app.connection_manager import connection_manager
 from app.ai.agent_runner import agent_manager
 
@@ -63,6 +64,7 @@ app.include_router(workspace_router)   # /projects/ + /projects/{id}/workspace/
 app.include_router(orch_logs_router)
 app.include_router(chat_router)
 app.include_router(performance_router)
+app.include_router(execute_router)     # /agent/execute SSE 스트리밍
 
 
 # ── 헬스 체크 ─────────────────────────────────────────────────

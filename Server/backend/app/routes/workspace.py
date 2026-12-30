@@ -206,7 +206,7 @@ def _build_tree(root: Path, current: Path) -> list[dict[str, Any]]:
     for entry in entries:
         if entry.name.startswith("."):
             continue
-        rel = str(entry.relative_to(root))
+        rel = entry.relative_to(root).as_posix()  # 윈도우에서도 / 구분자로 통일
         if entry.is_dir():
             result.append({
                 "type":     "directory",

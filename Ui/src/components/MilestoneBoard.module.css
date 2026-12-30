@@ -4,6 +4,7 @@
   width: 300px;
   min-width: 260px;
   max-width: 340px;
+  height: 100%;           /* 오버레이 부모(sidePanelOverlay) 전체 높이 채움 */
   background: #0e0e1a;
   border-left: 1px solid #1e1e30;
   display: flex;

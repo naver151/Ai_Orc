@@ -192,9 +192,7 @@ function showResult(result, stream, work, styles, agents, lastAgentOutput) {
 
 // ── provider 키 변환 ──────────────────────────────────────
 function toProviderKey(aiType) {
-  if (aiType === 'claude') return 'claude'
-  if (aiType === 'gemini') return 'gemini'
-  return 'github'   // gpt 및 기본값
+  return 'github'   // GitHub 토큰만 사용 — claude/gemini 선택돼도 github으로 통일
 }
 
 function _getUid() {
@@ -417,7 +415,7 @@ function _showExportBtn(resultEl, request, agents, nameToState, synthesis, style
 }
 
 // ── 메인 컴포넌트 ─────────────────────────────────────────
-export default function AgentWorkspace({ agents, request, onDone, instant = false, projectId = null }) {
+export default function AgentWorkspace({ agents, request, onDone, onError, onTokenUpdate, instant = false, projectId = null }) {
   const sceneRef   = useRef(null)
   const dotContRef = useRef(null)
   const workRef    = useRef(null)
@@ -520,6 +518,11 @@ export default function AgentWorkspace({ agents, request, onDone, instant = fals
       })
     }, 1000)
   }
+
+  // projectId 있으면 마운트 즉시 FileTreePanel 표시 (이전 워크스페이스 파일 접근 가능)
+  useEffect(() => {
+    if (projectId) setFileTreeVisible(true)
+  }, [projectId])
 
   // 컴포넌트 언마운트 시 WebSocket + 타이머 정리
   useEffect(() => {
@@ -1204,6 +1207,8 @@ export default function AgentWorkspace({ agents, request, onDone, instant = fals
               p.calls  += data.calls  ?? 0
               accTokenUsage.by_provider[prov] = p
             })
+            // 실시간 토큰 비용 상위 컴포넌트에 전달
+            onTokenUpdate?.({ ...accTokenUsage })
             break
           }
 
@@ -1215,6 +1220,7 @@ export default function AgentWorkspace({ agents, request, onDone, instant = fals
 
           case 'error':
             console.error('[WS 서버 오류]', message)
+            onError?.(message || '서버 오류가 발생했습니다.')
             break
 
           default:
@@ -1275,22 +1281,30 @@ export default function AgentWorkspace({ agents, request, onDone, instant = fals
       agents,
       workerResults:   agents.map(a => nameToState[a.name]?.fullText ?? ''),
       synthesisResult: finalOutput,
+      tokenUsage:      accTokenUsage,
     })
   }
 
+  // 에이전트 없는 뷰어 모드 — 파일 트리만 전체 화면으로 표시
+  const isViewerMode = !agents?.length
+
   return (
-    <div ref={sceneRef} className={`${styles.scene} ${fileTreeVisible ? styles.withFileTree : ''}`}>
+    <div ref={sceneRef} className={`${styles.scene} ${fileTreeVisible ? styles.withFileTree : ''} ${isViewerMode ? styles.viewerMode : ''}`}>
 
-      {/* 도트 애니메이션 씬 */}
-      <div className={styles.dotScene}>
-        <div ref={dotContRef} className={styles.dotContainer} />
-      </div>
+      {/* 도트 애니메이션 씬 — 에이전트 실행 중에만 표시 */}
+      {!isViewerMode && (
+        <div className={styles.dotScene}>
+          <div ref={dotContRef} className={styles.dotContainer} />
+        </div>
+      )}
 
-      {/* 워크 씬 */}
-      <div ref={workRef} className={styles.workScene}>
+      {/* 워크 씬 — 뷰어 모드에서는 즉시 표시 (opacity 1, pointer-events on) */}
+      <div ref={workRef} className={styles.workScene}
+        style={isViewerMode ? { opacity: 1, pointerEvents: 'auto' } : {}}
+      >
 
-        {/* 상단 헤더 */}
-        <div className={styles.workHeader}>
+        {/* 상단 헤더 — 뷰어 모드에서 숨김 */}
+        <div className={styles.workHeader} style={isViewerMode ? { display: 'none' } : {}}>
           {/* 적응형 분배 슬라이더 */}
           <div className={styles.distControl}>
             <span className={styles.distLabel}>분배</span>
@@ -1317,14 +1331,18 @@ export default function AgentWorkspace({ agents, request, onDone, instant = fals
         {/* 본문 */}
         <div className={styles.workBody}>
 
-          {/* 왼쪽: 에이전트 목록 */}
-          <div className={styles.agentList}>
-            <div className={styles.listHeader}>에이전트</div>
-            <div ref={listRef} className={styles.listItems} />
-          </div>
+          {/* 왼쪽: 에이전트 목록 — 뷰어 모드에서 숨김 */}
+          {!isViewerMode && (
+            <div className={styles.agentList}>
+              <div className={styles.listHeader}>에이전트</div>
+              <div ref={listRef} className={styles.listItems} />
+            </div>
+          )}
+          {/* 숨겨진 ref 유지용 (runAnimation이 ref에 접근하므로) */}
+          {isViewerMode && <div ref={listRef} style={{ display: 'none' }} />}
 
-          {/* 오른쪽: 스트림 + 결과 */}
-          <div className={styles.streamArea}>
+          {/* 오른쪽: 스트림 + 결과 — 뷰어 모드에서 숨김 */}
+          <div className={styles.streamArea} style={isViewerMode ? { display: 'none' } : {}}>
             <div className={styles.streamHeader}>
               <div className={styles.streamTitle}>협업 스트림</div>
               <div className={styles.liveTag}>
@@ -1477,12 +1495,13 @@ export default function AgentWorkspace({ agents, request, onDone, instant = fals
             </div>
           </div>
 
-          {/* 파일 트리 패널 — workBody 안 세 번째 컬럼 (streamArea 오른쪽) */}
+          {/* 파일 트리 패널 — streamArea 오른쪽 컬럼 (뷰어 모드에서는 전체 너비) */}
           <FileTreePanel
             projectId={projectId}
-            visible={fileTreeVisible}
+            visible={fileTreeVisible || isViewerMode}
             onFileSelect={setViewingFile}
             newFilePath={lastFilePath}
+            fullWidth={isViewerMode}
           />
         </div>
       </div>

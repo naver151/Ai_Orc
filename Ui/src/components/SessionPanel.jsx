@@ -127,6 +127,22 @@ export default function SessionPanel({ projectId, visible, onClose }) {
 
   if (!visible) return null
 
+  if (!projectId) {
+    return (
+      <div className={styles.panel}>
+        <div className={styles.header}>
+          <span className={styles.headerIcon}>📅</span>
+          <span className={styles.headerTitle}>세션 이력</span>
+          <button className={styles.closeBtn} onClick={onClose} title="닫기">✕</button>
+        </div>
+        <div className={styles.empty} style={{ marginTop: 40 }}>
+          프로젝트를 먼저 선택해주세요<br />
+          <span className={styles.emptyHint}>프로젝트를 연결하면 에이전트 작업 이력을 확인할 수 있습니다</span>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className={styles.panel}>
       {/* 헤더 */}

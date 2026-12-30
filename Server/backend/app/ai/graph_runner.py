@@ -181,8 +181,11 @@ async def plan_node(state: GraphState) -> dict:
     worker_list = "\n".join(f"- 팀원 {i+1}: {n}" for i, n in enumerate(workers))
     system = _MANAGER_SYSTEM.format(worker_list=worker_list)
 
-    # 메모리 주입
+    # 메모리 + 프로젝트 컨텍스트(파일 트리/태스크 현황) 주입
     enriched = _inject_memory(manager, text)
+    project_context = state.get("project_context", "")
+    if project_context:
+        enriched = f"[현재 프로젝트 현황]\n{project_context}\n\n{enriched}"
 
     # 조용히 호출 (스트리밍 없음)
     model = get_lc_model(provider_key, streaming=False)
@@ -269,11 +272,15 @@ async def worker_node(state: GraphState) -> dict:
     Phase 3: 개별 워커 실행 (병렬).
     ProgressWSStreamHandler → 토큰 단위 WebSocket push + 진행률 업데이트.
     동료 워커들의 결과가 worker_results에 누적되어 있으면 컨텍스트로 주입.
+    project_id / workspace_path 가 있으면 WorkspaceTools를 바인딩하여
+    LLM이 write_file 도구로 결과를 파일로 저장할 수 있게 한다.
     """
     ws          = state["websocket"]
     worker_name = state["current_worker_name"]
     task_text   = state["current_task_text"]
     provider_key = state["provider_map"].get(worker_name, "github")
+    project_id   = state.get("project_id")
+    workspace_path = state.get("workspace_path", "")
 
     # kill 체크
     if await _check_control(state, worker_name):
@@ -289,27 +296,138 @@ async def worker_node(state: GraphState) -> dict:
             if result.strip()
         )
 
-    # 메모리 주입
+    # 메모리 + 프로젝트 컨텍스트(파일 트리/태스크 현황) 주입
     enriched = _inject_memory(worker_name, task_text)
+    project_context = state.get("project_context", "")
+    if project_context:
+        enriched = f"[현재 프로젝트 현황]\n{project_context}\n\n{enriched}"
     if peer_context:
         enriched += peer_context
 
     # 스트리밍 핸들러 + RunnableConfig
     handler = ProgressWSStreamHandler(ws, worker_name)
     cfg = RunnableConfig(callbacks=[handler])
-    model = get_lc_model(provider_key, streaming=True)
 
     await ws.send_json({"type": "current_task", "aiName": worker_name, "task": task_text})
 
     result = ""
-    try:
-        resp = await model.ainvoke(_build_messages("", enriched), config=cfg)
-        result = resp.content
-    except asyncio.CancelledError:
-        result = ""
-    except Exception as e:
-        result = f"[오류] {e}"
-        await ws.send_json({"type": "log", "aiName": worker_name, "message": result})
+
+    # ── 워크스페이스 도구 바인딩 모드 ─────────────────────────────
+    if project_id and workspace_path:
+        try:
+            from app.ai.workspace_tools import WorkspaceTools
+            from langchain_core.messages import AIMessage, ToolMessage
+
+            ws_tools = WorkspaceTools(
+                workspace_path=workspace_path,
+                project_id=project_id,
+                ws=ws,
+                agent_name=worker_name,
+            )
+            tools = ws_tools.get_tools()
+            tool_map = {t.name: t for t in tools}
+
+            # 워크스페이스 시스템 프롬프트 — 도구 사용을 명시적으로 요구
+            ws_system = (
+                "당신은 프로젝트 워크스페이스에서 작업하는 AI 에이전트입니다.\n\n"
+                "【필수 규칙】\n"
+                "1. 작업을 수행한 후 반드시 write_file 도구를 호출해 결과물을 파일로 저장해야 합니다.\n"
+                "2. 텍스트로만 응답하는 것은 허용되지 않습니다. 반드시 도구를 사용하세요.\n"
+                "3. 파일명은 작업 내용에 맞게 지정하세요.\n"
+                "   예: analysis.md, strategy.md, report.md, index.html, main.py\n"
+                "4. 파일 경로는 워크스페이스 루트 기준 상대경로입니다.\n"
+                "   예: docs/analysis.md, src/main.py\n\n"
+                "작업 결과가 아무리 짧아도 write_file로 저장하는 것이 첫 번째 우선순위입니다."
+            )
+            messages = _build_messages(ws_system, enriched)
+
+            model = get_lc_model(provider_key, streaming=False)
+            model_with_tools = model.bind_tools(tools, tool_choice="any")  # 반드시 도구 호출
+
+            file_written = False   # 파일이 실제로 저장됐는지 추적
+
+            # Tool calling 루프 (최대 5회)
+            max_iters = 5
+            for _ in range(max_iters):
+                if await _check_control(state, worker_name):
+                    break
+                try:
+                    resp = await model_with_tools.ainvoke(messages, config=cfg)
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    # tool_choice="any" 미지원 모델의 경우 일반 도구 바인딩으로 재시도
+                    try:
+                        model_with_tools = model.bind_tools(tools)
+                        resp = await model_with_tools.ainvoke(messages, config=cfg)
+                    except Exception as e2:
+                        result = f"[오류] {e2}"
+                        await ws.send_json({"type": "log", "aiName": worker_name, "message": result})
+                        break
+
+                messages.append(resp)
+
+                if not resp.tool_calls:
+                    # LLM이 도구 없이 텍스트만 반환 — 결과를 기록하고 루프 종료
+                    result = resp.content
+                    break
+
+                # 도구 호출 실행
+                for tc in resp.tool_calls:
+                    tool = tool_map.get(tc["name"])
+                    if tool is None:
+                        tool_result = f"[오류] 알 수 없는 도구: {tc['name']}"
+                    else:
+                        try:
+                            tool_result = await tool.ainvoke(tc["args"])
+                            if tc["name"] == "write_file" and "✅" in str(tool_result):
+                                file_written = True
+                        except Exception as te:
+                            tool_result = f"[오류] {te}"
+
+                    # 도구 결과를 스트리밍으로 UI에 전송
+                    await ws.send_json({
+                        "type": "log",
+                        "aiName": worker_name,
+                        "message": f"🔧 {tc['name']}: {str(tool_result)[:200]}",
+                    })
+                    messages.append(ToolMessage(content=str(tool_result), tool_call_id=tc["id"]))
+
+            # ── 안전망: 파일이 하나도 안 쓰였고 result가 있으면 자동 저장 ──
+            if result and not file_written:
+                import re as _re
+                safe_name = _re.sub(r'[^\w가-힣\-]', '_', worker_name)[:20] or "result"
+                auto_path = f"docs/{safe_name}_result.md"
+                try:
+                    auto_result = await ws_tools.write_file(auto_path, result)
+                    await ws.send_json({
+                        "type": "log",
+                        "aiName": worker_name,
+                        "message": f"📄 자동 저장: {auto_path}",
+                    })
+                    file_written = True
+                except Exception:
+                    pass
+
+        except Exception as e:
+            # 워크스페이스 도구 초기화 실패 시 일반 모드로 폴백
+            await ws.send_json({
+                "type": "log", "aiName": worker_name,
+                "message": f"[워크스페이스 폴백] {e}",
+            })
+            result = ""
+
+    # ── 일반 텍스트 모드 (워크스페이스 없거나 도구 모드 실패) ──────
+    if not result:
+        model = get_lc_model(provider_key, streaming=True)
+        try:
+            resp = await model.ainvoke(_build_messages("", enriched), config=cfg)
+            result = resp.content
+        except asyncio.CancelledError:
+            result = ""
+        except Exception as e:
+            result = f"[오류] {e}"
+            await ws.send_json({"type": "log", "aiName": worker_name, "message": result})
 
     # 메모리 저장
     if result:

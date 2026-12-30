@@ -21,11 +21,22 @@ function saveSession(page, user) {
 
 export default function App() {
   const session = loadSession()
-  const [page, setPage] = useState(session?.page ?? 'landing')
+  // localStorage에 저장된 사용자 프로필이 있으면 랜딩 페이지 스킵 → 채팅으로 바로 진입
+  const [page, setPage] = useState(() => {
+    const savedUser = (() => { try { return JSON.parse(localStorage.getItem('aiorc_user')) } catch { return null } })()
+    if (session?.page === 'admin') return 'admin'
+    if (savedUser && session?.page) return session.page   // 이전 세션 페이지 복원
+    if (savedUser) return 'chat'                           // 프로필 있으면 바로 채팅
+    return 'landing'
+  })
   const [modalOpen, setModalOpen] = useState(false)
   const [expanding, setExpanding] = useState(false)
   const [expandStyle, setExpandStyle] = useState({})
-  const [user, setUser] = useState(session?.user ?? null)
+  const [user, setUser] = useState(() => {
+    // session.user 있으면 우선, 없으면 localStorage에서 복원
+    if (session?.user) return session.user
+    try { return JSON.parse(localStorage.getItem('aiorc_user')) } catch { return null }
+  })
   const [theme, setTheme] = useState(() => localStorage.getItem('aiorc_theme') ?? 'dark')
   const [fontSize, setFontSize] = useState(() => localStorage.getItem('aiorc_font_size') ?? 'medium')
   const appRef = useRef(null)
